@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Animal Fact Bros: Haptic Mobile</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <style>
+        body { margin: 0; background: #5c94fc; overflow: hidden; font-family: 'Segoe UI', sans-serif; touch-action: none; }
+        
+        /* High-Visibility UI */
+        #ui-bar {
+            position: absolute; top: 0; width: 100%; height: 50px;
+            background: rgba(0, 0, 0, 0.5); display: flex; align-items: center;
+            justify-content: space-around; color: white; z-index: 20;
+        }
+        .stat { font-size: 16px; font-weight: bold; font-family: monospace; }
+        
+        /* Fact Box with improved Mobile contrast */
+        #fact-overlay {
+            position: absolute; top: 60px; left: 5%; width: 84%;
+            background: white; color: #222; padding: 12px; border-radius: 10px;
+            border: 4px solid #f8b800; display: none; text-align: center;
+            font-size: 16px; font-weight: 800; z-index: 100;
+            box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+        }
+
+        /* Ergonomic Controls */
+        #controls {
+            position: absolute; bottom: 30px; width: 100%;
+            display: flex; justify-content: space-between; padding: 0 25px;
+            box-sizing: border-box; z-index: 150; pointer-events: none;
+        }
+        .btn {
+            width: 75px; height: 75px; background: rgba(255,255,255,0.2);
+            border: 3px solid rgba(255,255,255,0.5); border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-weight: 900; font-size: 12px; pointer-events: auto;
+            user-select: none; -webkit-user-select: none;
+            backdrop-filter: blur(5px);
+        }
+        #btn-jump { background: rgba(255, 87, 51, 0.4); width: 90px; height: 90px; font-size: 16px; }
+
+        #victory {
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+            background: white; padding: 30px; border-radius: 20px; text-align: center;
+            display: none; border: 8px solid #72ad22; z-index: 200; width: 80%;
+        }
+    </style>
+</head>
+<body>
+
+<div id="ui-bar">
+    <div id="timer" class="stat">0.00s</div>
+    <div id="counter" class="stat">FACTS: 0/10</div>
+</div>
+
+<div id="fact-overlay">Tap buttons to move!</div>
+
+<div id="controls">
+    <div id="btn-left" class="btn">LEFT</div>
+    <div id="btn-jump" class="btn">JUMP</div>
+    <div id="btn-right" class="btn">RIGHT</div>
+</div>
+
+<div id="victory">
+    <h2>🏆 YOU WIN!</h2>
+    <p id="final-score" style="font-weight: bold;"></p>
+    <button onclick="location.reload()" style="padding: 10px 20px; font-size: 18px;">RETRY</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const factBox = document.getElementById('fact-overlay');
+const timerDiv = document.getElementById('timer');
+const countDiv = document.getElementById('counter');
+
+function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const groundY = canvas.height - 110;
+const levelWidth = 3200; 
+
+// --- AUDIO & HAPTICS ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function triggerImpact(f, vibrationMs) {
+    // 1. Play Sound
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'square';
+    o.frequency.setValueAtTime(f, audioCtx.currentTime);
+    g.gain.setValueAtTime(0.05, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.2);
+
+    // 2. Trigger Haptic Vibration (The "Shake")
+    if ("vibrate" in navigator) {
+        navigator.vibrate(vibrationMs);
+    }
+}
+
+const animalFacts = [
+    "Otters hold hands when they sleep so they don't drift away.",
+    "A shrimp's heart is located in its head.",
+    "Honeybees flap wings 200 times per second.",
+    "Octopuses have three hearts and blue blood.",
+    "Owls have tube-shaped eyes that cannot move.",
+    "Butterflies taste their food with their feet.",
+    "Cows have 'best friends' and get stressed.",
+    "Sloths can hold their breath longer than dolphins.",
+    "Male seahorses give birth to their young.",
+    "Woodpeckers peck up to 20 times per second.",
+    "A snail can sleep for up to three years.",
+    "Elephants are the only mammals that cannot jump.",
+    "Polar bear skin is actually black beneath white fur.",
+    "Wombat poop is cube-shaped to stop rolling."
+];
+
+let foundFacts = new Set();
+let startTime = Date.now();
+let active = true;
+
+let player = { x: 80, y: groundY - 60, w: 35, h: 45, dx: 0, dy: 0, grounded: false };
+
+let boxes = [];
+for(let i=0; i<10; i++) {
+    boxes.push({ x: 400 + (i * 260), y: groundY - 140, w: 50, h: 50, hit: false, offset: 0, idx: i, color: `hsl(${i * 36}, 70%, 55%)` });
+}
+
+// Input Handlers
+const inputs = { left: false, right: false, jump: false };
+function setupButton(id, key) {
+    const el = document.getElementById(id);
+    const set = (val) => (e) => { e.preventDefault(); inputs[key] = val; };
+    el.addEventListener('touchstart', set(true));
+    el.addEventListener('touchend', set(false));
+    el.addEventListener('mousedown', set(true));
+    el.addEventListener('mouseup', set(false));
+}
+setupButton('btn-left', 'left');
+setupButton('btn-right', 'right');
+setupButton('btn-jump', 'jump');
+
+function loop() {
+    if(!active) return;
+    let elapsed = (Date.now() - startTime) / 1000;
+    timerDiv.innerText = `${elapsed.toFixed(2)}s`;
+
+    let speed = 8.5;
+    if (inputs.left) player.dx = -speed;
+    else if (inputs.right) player.dx = speed;
+    else player.dx = 0;
+
+    if (inputs.jump && player.grounded) {
+        player.dy = -17;
+        player.grounded = false;
+        triggerImpact(180, 20); // Short tap vibration on jump
+    }
+
+    player.dy += 0.8;
+    player.x += player.dx;
+    player.y += player.dy;
+
+    if (player.y + player.h > groundY) { player.y = groundY - player.h; player.dy = 0; player.grounded = true; }
+
+    boxes.forEach(b => {
+        if(player.x < b.x + b.w && player.x + player.w > b.x && player.y < b.y + b.h && player.y + player.h > b.y) {
+            if(player.dy < 0 && player.y > b.y + 12) {
+                player.dy = 4;
+                if(!b.hit) {
+                    b.hit = true; b.offset = -15;
+                    foundFacts.add(b.idx);
+                    countDiv.innerText = `FACTS: ${foundFacts.size}/10`;
+                    factBox.innerText = animalFacts[b.idx % animalFacts.length];
+                    factBox.style.display = 'block';
+                    
+                    triggerImpact(600 + (foundFacts.size * 50), 50); // Stronger vibration on box hit
+                    
+                    if(foundFacts.size === 10) win(elapsed);
+                }
+            }
+        }
+        if(b.offset < 0) b.offset += 1.5;
+    });
+
+    if(player.x > levelWidth) { player.x = 0; boxes.forEach(b => b.hit = false); }
+    if(player.x < 0) player.x = levelWidth;
+
+    render();
+    requestAnimationFrame(loop);
+}
+
+function win(t) {
+    active = false;
+    document.getElementById('victory').style.display = 'block';
+    document.getElementById('final-score').innerText = `Finished in ${t.toFixed(2)} seconds!`;
+    triggerImpact(800, [100, 50, 100]); // Fancy victory pattern
+}
+
+function render() {
+    let camX = player.x - (canvas.width / 2);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.translate(-camX, 0);
+
+    // Ground
+    ctx.fillStyle = "#72ad22";
+    ctx.fillRect(camX, groundY, canvas.width, 120);
+
+    // Boxes
+    boxes.forEach(b => {
+        ctx.fillStyle = b.hit ? "#333" : b.color;
+        ctx.fillRect(b.x, b.y + b.offset, b.w, b.h);
+        ctx.fillStyle = "white";
+        ctx.font = "900 22px Arial";
+        ctx.fillText("?", b.x + 18, b.y + 32 + b.offset);
+    });
+
+    // Player
+    ctx.fillStyle = "#e03a3e";
+    ctx.fillRect(player.x, player.y, player.w, player.h);
+
+    if(camX > levelWidth - canvas.width) {
+        ctx.translate(levelWidth, 0);
+        ctx.fillStyle = "#72ad22";
+        ctx.fillRect(0, groundY, canvas.width, 120);
+        boxes.forEach(b => { ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.w, b.h); });
+    }
+}
+
+loop();
+</script>
+</body>
+</html>
